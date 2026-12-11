@@ -5,7 +5,7 @@ import torch.nn as nn
 import torch.optim as optim
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score, confusion_matrix
 from scipy import stats
 
 from src.dataset import get_qkd_dataloaders
@@ -21,6 +21,13 @@ BATCH_SIZE = 64
 EPOCHS = 15
 LEARNING_RATE = 0.001
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+def calculate_fpr(y_true, y_pred):
+    tn, fp, fn, tp = confusion_matrix(
+        y_true, y_pred, labels=[0, 1]
+    ).ravel()
+
+    return fp / (fp + tn) if (fp + tn) > 0 else np.nan
 
 
 def run_lstm(seed):
@@ -60,11 +67,12 @@ def run_lstm(seed):
     # convert probabilities to binary predictions using a threshold of 0.5
     preds = (probs >= 0.5).astype(int)
 
-    #return aggregated metrics for accuracy, F1-score, and ROC-AUC
+    #return aggregated metrics for accuracy, F1-score, and ROC-AUC and false positive rate
     return {
         "accuracy": accuracy_score(targets, preds),
         "f1": f1_score(targets, preds),
         "auc": roc_auc_score(targets, probs),
+        "fpr": calculate_fpr(targets, preds),
     }
 
 
@@ -88,20 +96,22 @@ def run_baselines(seed):
     rf_preds = rf.predict(X_test)
     rf_probs = rf.predict_proba(X_test)[:, 1]
     results["rf"] = {
-        "accuracy": accuracy_score(y_test, rf_preds),
-        "f1": f1_score(y_test, rf_preds),
-        "auc": roc_auc_score(y_test, rf_probs),
-    }
+    "accuracy": accuracy_score(y_test, rf_preds),
+    "f1": f1_score(y_test, rf_preds),
+    "auc": roc_auc_score(y_test, rf_probs),
+    "fpr": calculate_fpr(y_test, rf_preds),
+}
     # train and evaluate the Logistic Regression classifier
     lr = LogisticRegression(max_iter=1000, random_state=seed)
     lr.fit(X_train, y_train)
     lr_preds = lr.predict(X_test)
     lr_probs = lr.predict_proba(X_test)[:, 1]
     results["lr"] = {
-        "accuracy": accuracy_score(y_test, lr_preds),
-        "f1": f1_score(y_test, lr_preds),
-        "auc": roc_auc_score(y_test, lr_probs),
-    }
+    "accuracy": accuracy_score(y_test, lr_preds),
+    "f1": f1_score(y_test, lr_preds),
+    "auc": roc_auc_score(y_test, lr_probs),
+    "fpr": calculate_fpr(y_test, lr_preds),
+}
     return results
 
 
@@ -121,14 +131,21 @@ if __name__ == "__main__":
             rows.append({"seed": seed, "model": name.upper(), **res})
 
     df = pd.DataFrame(rows)
-    df.to_csv("seed_sweep_results.csv", index=False)
+    df.to_csv("seed_sweep_fpr_results.csv", index=False)
 
     print("\n" + "====================")
     print("SUMMARY (mean +/- SD across seeds)")
     print("====================")
-    summary = df.groupby("model")[["accuracy", "f1", "auc"]].agg(["mean", "std"])
+    summary = df.groupby("model")[
+        ["accuracy", "f1", "auc", "fpr"]
+    ].agg(["mean", "std"])
+
+    print("\nFalse-positive rates (%):")
+    print(df.groupby("model")["fpr"].agg(
+        ["mean", "std"]
+) * 100)
     print(summary)
-    summary.to_csv("seed_sweep_summary.csv")
+    summary.to_csv("seed_sweep_fpr_summary.csv")
 
     # paired significance test for LSTM vs each baseline on same seeds
     print("\nPaired t-tests (LSTM vs baseline, matched by seed, on AUC):")
